@@ -628,17 +628,114 @@ function startGame(d) {
   toast('Partie lancée — Nuit 1');
 }
 
+// ---------- transfert de partie (code / QR) ----------
+// La partie est réduite à l'essentiel, compressée puis encodée en texte : « G1.xxxx » (G0 = sans compression).
+const RID = SCRIPT.roles.map(r => r.id);
+function packState() {
+  const k = v => Math.round(v * 1000), ri = id => RID.indexOf(id), pi = id => st.players.findIndex(p => p.id === id);
+  return {
+    s: SCRIPT.id, n: st.n, ph: st.phase === 'day' ? 1 : 0, l: st.lean || 0, z: st.size,
+    p: st.players.map(p => [p.name, ri(p.role), p.thinks ? ri(p.thinks) : -1, (p.dead ? 1 : 0) | (p.voteUsed ? 2 : 0), k(p.x), k(p.y)]),
+    r: st.rem.map(r => [r.label, r.icon ? ri(r.icon) : -1, k(r.x), k(r.y)]),
+    b: st.bluffs.map(ri),
+    e: st.lastExec ? [pi(st.lastExec.id), st.lastExec.n] : null,
+    c: Object.keys(st.checks).filter(x => st.checks[x]),
+    m: st.noms.map(m => [pi(m.t), m.votes]),
+    f: st.ftPick ? [st.ftPick.n, ...st.ftPick.ids.map(pi)] : null,
+  };
+}
+function unpackState(o) {
+  if (!o || o.s !== SCRIPT.id || !Array.isArray(o.p)) throw new Error('code invalide');
+  const s = blank(); s.size = o.z || 104; s.n = o.n || 1; s.phase = o.ph ? 'day' : 'night'; s.lean = o.l || 0;
+  s.players = o.p.map(a => ({ id: s.next++, name: String(a[0]).slice(0, 40), role: RID[a[1]], thinks: a[2] >= 0 ? RID[a[2]] : null, dead: !!(a[3] & 1), voteUsed: !!(a[3] & 2), x: a[4] / 1000, y: a[5] / 1000 }));
+  if (s.players.some(p => !p.role)) throw new Error('rôle inconnu');
+  s.rem = (o.r || []).map(a => ({ id: s.next++, label: String(a[0]).slice(0, 30), icon: a[1] >= 0 ? RID[a[1]] : null, x: a[2] / 1000, y: a[3] / 1000, on: null }));
+  s.bluffs = (o.b || []).map(i => RID[i]).filter(Boolean);
+  const P_ = i => s.players[i];
+  if (o.e && P_(o.e[0])) s.lastExec = { id: P_(o.e[0]).id, n: o.e[1] };
+  (o.c || []).forEach(x => { s.checks[x] = true; });
+  s.noms = (o.m || []).filter(a => P_(a[0])).map(a => ({ id: s.next++, t: P_(a[0]).id, votes: a[1] | 0 }));
+  if (o.f && o.f.length === 3 && P_(o.f[1]) && P_(o.f[2])) s.ftPick = { n: o.f[0], ids: [P_(o.f[1]).id, P_(o.f[2]).id] };
+  return s;
+}
+const b64u = u => { let t = ''; for (let i = 0; i < u.length; i += 8192) t += String.fromCharCode.apply(null, u.subarray(i, i + 8192)); return btoa(t).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unb64u = t => { t = t.replace(/-/g, '+').replace(/_/g, '/'); while (t.length % 4) t += '='; return Uint8Array.from(atob(t), c => c.charCodeAt(0)); };
+const pipe = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+async function encodeGame() {
+  const raw = new TextEncoder().encode(JSON.stringify(packState()));
+  try { return 'G1.' + b64u(await pipe(raw, new CompressionStream('deflate-raw'))); } catch (e) { return 'G0.' + b64u(raw); }
+}
+async function decodeGame(text) {
+  const t = String(text).trim().replace(/^.*#partie=/, '').replace(/\s+/g, '');
+  const m = t.match(/^G([01])\.([A-Za-z0-9_-]+)$/); if (!m) throw new Error('format');
+  let bytes = unb64u(m[2]);
+  if (m[1] === '1') bytes = await pipe(bytes, new DecompressionStream('deflate-raw'));
+  return unpackState(JSON.parse(new TextDecoder().decode(bytes)));
+}
+// le lien direct ne marche que sur une vraie adresse web (GitHub Pages…), pas dans la fenêtre claude.ai
+const shareBase = () => (window.top === window && /^https?:$/.test(location.protocol)) ? location.origin + location.pathname : null;
+function qrSVG(text) {
+  try { const q = qrcode(0, 'L'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: 4, margin: 3, scalable: true }); } catch (e) { return ''; }
+}
+function summary(s) { return `${s.players.length} joueurs, ${s.phase === 'night' ? 'nuit' : 'jour'} ${s.n}, ${s.players.filter(p => p.dead).length} mort(s)`; }
+function importGame(s) { closeModal(); mut(() => { st = s; }); toast('Partie reprise : ' + summary(s)); }
+async function openTransfer() {
+  if (!st.players.length) return openImport();
+  const code = await encodeGame(), base = shareBase(), link = base ? base + '#partie=' + code : null;
+  const qr = qrSVG(link || code);
+  openModal(`<h2>Transférer la partie</h2>
+    <div class="xfer">${qr ? `<div class="qr">${qr}</div>` : ''}
+    <div class="stack"><p style="margin:0">${link ? "Scannez ce QR code avec l'appareil photo de l'autre appareil : la partie s'ouvre directement." : "Le QR code contient le code de la partie. Sur l'autre appareil, copiez-le puis collez-le dans « Reprendre une partie »."}</p>
+      <p style="margin:0;font-size:15px">Partie : ${esc(summary(st))}. Le code est une photo de l'instant : refaites-en un après chaque changement.</p>
+      <textarea class="field code" id="xCode" readonly rows="4">${esc(code)}</textarea>
+      <div class="acts" style="margin:0"><button class="btn blue" id="xCopy">Copier le code</button>${link ? '<button class="btn" id="xLink">Copier le lien</button>' : ''}<button class="btn" id="xImp">Reprendre une partie</button><button class="btn" id="xX">Fermer</button></div></div></div>`, s => {
+    const copy = async (t, msg) => { try { await navigator.clipboard.writeText(t); toast(msg); } catch (e) { const a = s.querySelector('#xCode'); a.focus(); a.select(); toast('Sélectionné : copiez-le à la main'); } };
+    s.querySelector('#xCopy').onclick = () => copy(code, 'Code copié');
+    const l = s.querySelector('#xLink'); if (l) l.onclick = () => copy(link, 'Lien copié');
+    s.querySelector('#xImp').onclick = openImport;
+    s.querySelector('#xX').onclick = closeModal;
+  });
+}
+function openImport() {
+  openModal(`<h2>Reprendre une partie</h2><p>Collez le code (il commence par « G1. ») ou le lien reçu depuis l'autre appareil.</p>
+    <textarea class="field code" id="iCode" rows="5" placeholder="G1.…" autocomplete="off"></textarea><p class="warn" id="iErr" hidden></p>
+    ${st.players.length ? '<p style="font-size:15px">La partie en cours sera remplacée. Le bouton Annuler permet de revenir en arrière.</p>' : ''}
+    <div class="acts"><button class="btn wine" id="iGo">Reprendre</button><button class="btn" id="iX">Fermer</button></div>`, s => {
+    s.querySelector('#iGo').onclick = async () => {
+      try { importGame(await decodeGame(s.querySelector('#iCode').value)); }
+      catch (e) { const er = s.querySelector('#iErr'); er.hidden = false; er.textContent = 'Code illisible : vérifiez qu\'il a été copié en entier.'; }
+    };
+    s.querySelector('#iX').onclick = closeModal;
+  });
+}
+async function checkHashImport() {
+  if (!location.hash.startsWith('#partie=')) return;
+  const h = location.hash; try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
+  try {
+    const s = await decodeGame(h);
+    openModal(`<h2>Partie reçue</h2><p>${esc(summary(s))}.</p>${st.players.length ? '<p>La partie en cours sur cet appareil sera remplacée (Annuler permet de revenir).</p>' : ''}
+      <div class="acts"><button class="btn wine" id="hGo">Reprendre cette partie</button><button class="btn" id="hX">Ignorer</button></div>`, m => {
+      m.querySelector('#hGo').onclick = () => importGame(s);
+      m.querySelector('#hX').onclick = closeModal;
+    });
+  } catch (e) { toast('Lien de partie illisible'); }
+}
+
 // ---------- réglages ----------
 function openSettings() {
   openModal(`<h2>Réglages</h2>
     <h3>Taille maximale des jetons : <span id="szV">${st.size}</span> px</h3><p style="margin:0;font-size:15px">Réduite automatiquement si l'écran est petit ou les joueurs nombreux (actuellement ${TOK} px).</p><input type="range" id="sz" min="70" max="160" step="2" value="${st.size}">
-    <div class="acts"><button class="btn" id="circ">Replacer les joueurs en cercle</button><button class="btn" id="fs">Plein écran</button>
+    <h3>Changer d'appareil</h3><div class="acts" style="margin-top:0"><button class="btn blue" id="xfer">Transférer la partie (code / QR)</button><button class="btn" id="imp">Reprendre une partie</button></div>
+    <h3>Table</h3>
+    <div class="acts" style="margin-top:0"><button class="btn" id="circ">Replacer les joueurs en cercle</button><button class="btn" id="fs">Plein écran</button>
     <button class="btn" id="clrRem">Retirer tous les jetons d'état</button><button class="btn wine" id="wipe">Effacer la partie</button></div>
     <p style="font-size:15px;margin-top:16px">La partie est enregistrée automatiquement sur cette tablette.</p>
     <div class="acts"><button class="btn" id="stX">Fermer</button></div>`, s => {
     const sz = s.querySelector('#sz');
     sz.oninput = () => { s.querySelector('#szV').textContent = sz.value; document.documentElement.style.setProperty('--tok', fitTok(st.players.length, +sz.value) + 'px'); };
     sz.onchange = () => mut(() => { st.size = +sz.value; });
+    s.querySelector('#xfer').onclick = openTransfer;
+    s.querySelector('#imp').onclick = openImport;
     s.querySelector('#circ').onclick = () => { closeModal(); const pos = seatPositions(st.players.length); mut(() => st.players.forEach((p, i) => Object.assign(p, pos[i]))); };
     s.querySelector('#fs').onclick = async () => { try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen(); } catch (e) { toast('Plein écran indisponible ici'); } };
     s.querySelector('#clrRem').onclick = () => { closeModal(); mut(() => { st.rem = []; }); };
@@ -674,6 +771,7 @@ function start(d) {
   st = (d && d.v === 1) ? Object.assign(blank(), d) : (load() || blank());
   renderAll();
   if (hot && hot.snapshot) hot.snapshot(() => st);
+  checkHashImport();
 }
 if (hot && hot.ready) hot.ready(start); else start(hot && hot.data);
 }

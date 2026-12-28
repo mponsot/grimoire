@@ -1,6 +1,6 @@
 // Service worker : met toute l'appli en cache pour l'utiliser hors connexion.
 // Pensez à changer VERSION à chaque mise à jour des fichiers.
-const VERSION = 'grimoire-v1';
+const VERSION = 'grimoire-v2';
 const FILES = [
   './',
   './index.html',
@@ -36,6 +36,7 @@ const FILES = [
   './icons/voyante.webp',
   './img/parch-round.jpg',
   './img/parch-tile.jpg',
+  './lib/qrcode.js',
   './manifest.webmanifest',
   './tokens/baron.webp',
   './tokens/chef.webp',
