@@ -1,6 +1,6 @@
 // Service worker : met toute l'appli en cache pour l'utiliser hors connexion.
 // Pensez à changer VERSION à chaque mise à jour des fichiers.
-const VERSION = 'grimoire-v2';
+const VERSION = 'grimoire-v3';
 const FILES = [
   './',
   './index.html',
@@ -67,7 +67,18 @@ self.addEventListener('install', e => {
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
+// Pages et code : réseau d'abord (toujours la dernière version), cache si hors connexion.
+// Images et polices : cache d'abord (elles changent rarement).
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET') return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(r => r || fetch(e.request)));
+  const req = e.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  const fresh = req.mode === 'navigate' || /\.(html|js|webmanifest)$/.test(new URL(req.url).pathname) || new URL(req.url).pathname.endsWith('/');
+  if (fresh) {
+    e.respondWith(fetch(req, { cache: 'no-cache' }).then(r => {
+      if (r.ok) { const c = r.clone(); caches.open(VERSION).then(k => k.put(req.mode === 'navigate' ? './' : req, c)); }
+      return r;
+    }).catch(() => caches.match(req.mode === 'navigate' ? './' : req, { ignoreSearch: true }).then(r => r || caches.match('./index.html'))));
+  } else {
+    e.respondWith(caches.match(req, { ignoreSearch: true }).then(r => r || fetch(req)));
+  }
 });

@@ -59,7 +59,7 @@ function renderBoard() {
   $('empty').style.display = st.players.length ? 'none' : 'grid';
   board.querySelectorAll('.tok').forEach(e => e.remove());
   const html = st.players.map(p => {
-    const t = p.thinks ? `<div class="thinks"><img src="${icoSrc(p.thinks)}" alt=""></div>` : '';
+    const t = (p.thinks ? `<div class="thinks"><img src="${icoSrc(p.thinks)}" alt=""></div>` : '') + (p.was ? `<div class="was" title="Était ${esc(ROLE[p.was].name)}"><img src="${icoSrc(p.was)}" alt=""></div>` : '');
     return `<div class="tok p${p.dead ? ' dead' : ''}${p.dead && !p.voteUsed ? ' hasvote' : ''}" data-k="p" data-id="${p.id}" style="left:${p.x * 100}%;top:${p.y * 100}%">
       <img class="art" src="${tokSrc(p.role)}" alt="${esc(ROLE[p.role].name)}">${t}${SHROUD}<div class="ghost"></div><div class="nm">${esc(p.name)}</div></div>`;
   }).join('') + st.rem.map(r => remHTML(r)).join('');
@@ -131,7 +131,7 @@ function openTokenMenu(k, id) {
   const role = ROLE[p.role];
   openModal(`<div class="tmenu"><img src="${tokSrc(p.role)}" alt="">
     <div class="stack">
-      <h2>${esc(role.name)}${p.thinks ? ` <span style="font-size:20px">(se croit ${esc(ROLE[p.thinks].name)})</span>` : ''}</h2>
+      <h2>${esc(role.name)}${p.thinks ? ` <span style="font-size:20px">(se croit ${esc(ROLE[p.thinks].name)})</span>` : ''}${p.was ? ` <span style="font-size:20px">(était ${esc(ROLE[p.was].name)})</span>` : ''}</h2>
       <input class="field" id="mName" value="${esc(p.name)}" aria-label="Nom du joueur" autocomplete="off">
       <p style="margin:0">${esc(role.ability)}</p>
       <div class="acts" style="margin-top:4px">
@@ -139,6 +139,7 @@ function openTokenMenu(k, id) {
         ${p.dead ? `<button class="btn" id="mVote">${p.voteUsed ? 'Rendre le vote fantôme' : 'Vote fantôme utilisé'}</button>` : ''}
         <button class="btn" id="mShow">${ICON.eye}Montrer au joueur</button>
         <button class="btn" id="mRem">${ICON.bag}Ajouter un jeton d'état</button>
+        ${role.team === 'sbire' ? `<button class="btn wine" id="mDemon">Devient le Démon</button>` : ''}
         <button class="btn" id="mRole">Changer de rôle</button>
         ${role.drunk ? `<button class="btn" id="mThinks">Se croit…</button>` : ''}
         <button class="btn" id="mDel">Retirer ce joueur</button>
@@ -151,13 +152,27 @@ function openTokenMenu(k, id) {
     const v = s.querySelector('#mVote'); if (v) v.onclick = () => { closeModal(); mut(() => { p.voteUsed = !p.voteUsed; }); };
     s.querySelector('#mShow').onclick = () => { commitName(); closeModal(); reveal({ title: 'Tu es', role: p.thinks || p.role }); };
     s.querySelector('#mRem').onclick = () => { commitName(); closeModal(); openDrawer(p.id); };
-    s.querySelector('#mRole').onclick = () => { commitName(); pickRole('Nouveau rôle', null, rid => mut(() => { p.role = rid; if (!ROLE[rid].drunk) p.thinks = null; else if (!p.thinks) p.thinks = drunkPick(); })); };
+    s.querySelector('#mRole').onclick = () => { commitName(); pickRole('Nouveau rôle', null, rid => mut(() => setRole(p, rid))); };
+    const md = s.querySelector('#mDemon'); if (md) md.onclick = () => {
+      commitName(); closeModal();
+      const demon = SCRIPT.roles.find(r => r.team === 'demon').id;
+      mut(() => setRole(p, demon));
+      toast(`${p.name} devient le ${ROLE[demon].name}`);
+      reveal({ title: 'Tu es maintenant', role: demon });
+    };
     const th = s.querySelector('#mThinks'); if (th) th.onclick = () => { commitName(); pickRole("L'Ivrogne se croit…", r => r.team === 'villageois', rid => mut(() => { p.thinks = rid; })); };
     s.querySelector('#mDel').onclick = () => { closeModal(); mut(() => { st.players = st.players.filter(x => x.id !== id); }); };
     s.querySelector('#mX').onclick = () => { commitName(); closeModal(); };
   });
 }
 
+// changement de rôle en cours de partie : on garde la trace du rôle d'origine
+function setRole(p, rid) {
+  if (rid === p.role) return;
+  const origin = p.was || p.role;
+  p.role = rid; p.was = rid === origin ? null : origin;
+  if (!ROLE[rid].drunk) p.thinks = null; else if (!p.thinks) p.thinks = drunkPick();
+}
 // sélecteur de rôle générique
 function pickRole(title, filter, cb, opts = {}) {
   const list = SCRIPT.roles.filter(r => !filter || filter(r));
@@ -341,7 +356,7 @@ function bluffAdv() {
 }
 function genAdvice(s) {
   if (s.id === 'info-demon') return bluffAdv();
-  const p = s.who && s.who[0]; if (!p) return null;
+  const p = s.who && (s.who.find(q => !q.dead) || s.who[0]); if (!p) return null;
   if (p.dead && s.role !== 'gardien') return null;
   const lean = st.lean || 0, imp = stat(p).bad, ev = evilVariants();
   switch (s.role) {
@@ -635,7 +650,7 @@ function packState() {
   const k = v => Math.round(v * 1000), ri = id => RID.indexOf(id), pi = id => st.players.findIndex(p => p.id === id);
   return {
     s: SCRIPT.id, n: st.n, ph: st.phase === 'day' ? 1 : 0, l: st.lean || 0, z: st.size,
-    p: st.players.map(p => [p.name, ri(p.role), p.thinks ? ri(p.thinks) : -1, (p.dead ? 1 : 0) | (p.voteUsed ? 2 : 0), k(p.x), k(p.y)]),
+    p: st.players.map(p => [p.name, ri(p.role), p.thinks ? ri(p.thinks) : -1, (p.dead ? 1 : 0) | (p.voteUsed ? 2 : 0), k(p.x), k(p.y), p.was ? ri(p.was) : -1]),
     r: st.rem.map(r => [r.label, r.icon ? ri(r.icon) : -1, k(r.x), k(r.y)]),
     b: st.bluffs.map(ri),
     e: st.lastExec ? [pi(st.lastExec.id), st.lastExec.n] : null,
@@ -647,7 +662,7 @@ function packState() {
 function unpackState(o) {
   if (!o || o.s !== SCRIPT.id || !Array.isArray(o.p)) throw new Error('code invalide');
   const s = blank(); s.size = o.z || 104; s.n = o.n || 1; s.phase = o.ph ? 'day' : 'night'; s.lean = o.l || 0;
-  s.players = o.p.map(a => ({ id: s.next++, name: String(a[0]).slice(0, 40), role: RID[a[1]], thinks: a[2] >= 0 ? RID[a[2]] : null, dead: !!(a[3] & 1), voteUsed: !!(a[3] & 2), x: a[4] / 1000, y: a[5] / 1000 }));
+  s.players = o.p.map(a => ({ id: s.next++, name: String(a[0]).slice(0, 40), role: RID[a[1]], thinks: a[2] >= 0 ? RID[a[2]] : null, dead: !!(a[3] & 1), voteUsed: !!(a[3] & 2), x: a[4] / 1000, y: a[5] / 1000, was: a[6] >= 0 ? RID[a[6]] || null : null }));
   if (s.players.some(p => !p.role)) throw new Error('rôle inconnu');
   s.rem = (o.r || []).map(a => ({ id: s.next++, label: String(a[0]).slice(0, 30), icon: a[1] >= 0 ? RID[a[1]] : null, x: a[2] / 1000, y: a[3] / 1000, on: null }));
   s.bluffs = (o.b || []).map(i => RID[i]).filter(Boolean);

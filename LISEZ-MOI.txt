@@ -30,9 +30,10 @@ puis de l'installer depuis Chrome.
       l'installation d'applications de sources inconnues).
 
 4. METTRE À JOUR L'APPLI
-   Remplacez les fichiers modifiés dans le dépôt, puis changez le numéro
-   dans sw.js (ligne VERSION, ex. 'grimoire-v2') pour que les tablettes
-   récupèrent la nouvelle version au prochain lancement en ligne.
+   Remplacez les fichiers modifiés dans le dépôt et changez le numéro
+   dans sw.js (ligne VERSION, ex. 'grimoire-v4'). Les tablettes chargent
+   la nouvelle version à la prochaine ouverture avec internet : l'appli
+   se recharge une fois d'elle-même (la partie en cours est conservée).
 
 5. AJOUTER UN SCÉNARIO PLUS TARD
    Les rôles sont décrits dans data/trouble-brewing.js (noms, pouvoirs,
